@@ -26,6 +26,7 @@ DEVICE_TYPE_TO_SLICE = {
 
 _lock    = threading.Lock()
 _history: list[dict] = []   # action log
+_usage_by_source: dict[tuple[str, str], tuple[str, float]] = {}
 _client: mqtt.Client | None = None
 
 
@@ -40,10 +41,16 @@ def _get_client() -> mqtt.Client:
 
 # ── Capacity tracking ──────────────────────────────────────────────────────
 
-def update_usage(device_type: str, bandwidth: float):
+def update_usage(device_type: str, bandwidth: float, device_id: str):
     slice_name = DEVICE_TYPE_TO_SLICE.get(device_type, "mMTC")
+    source = ("device", device_id)
     with _lock:
-        SLICES[slice_name]["used"] = bandwidth   # latest sample per device type
+        _usage_by_source[source] = (slice_name, float(bandwidth))
+        for name, state in SLICES.items():
+            state["used"] = sum(
+                used for used_slice, used in _usage_by_source.values()
+                if used_slice == name
+            )
 
 
 def get_slice_state() -> dict:

@@ -37,26 +37,31 @@ def load_isolation_forest() -> IsolationForest:
 
 def get_anomaly_score(clf: IsolationForest, x: np.ndarray) -> float:
     """
-    Return normalised anomaly score in [0, 1].
-    Isolation Forest decision_function returns negative scores for anomalies;
-    we invert and normalise so that 1 = most anomalous.
+    Return a relative anomaly severity score in [0, 1].
+    The actual anomaly decision is made by Isolation Forest.
     """
-    raw = clf.decision_function(x.reshape(1, -1))[0]   # higher = more normal
-    # Clip to a reasonable range then invert
-    score = float(np.clip(-raw, 0, 1))
-    return score
+    x = np.asarray(x, dtype=float).reshape(1, -1)
+    raw = float(clf.decision_function(x)[0])
+    offset = float(clf.offset_)
+    # decision_function already subtracts offset_, so its anomaly boundary is zero.
+    score = -raw / max(abs(offset), 1e-8)
+    return float(np.clip(score, 0.0, 1.0))
 
 
 def get_anomaly_label(clf: IsolationForest, x: np.ndarray) -> int:
     """Return 1 if anomaly, 0 if normal."""
-    pred = clf.predict(x.reshape(1, -1))[0]
-    return int(pred == -1)
+    x = np.asarray(x, dtype=float).reshape(1, -1)
+    return int(clf.predict(x)[0] == -1)
 
 
 def batch_scores(clf: IsolationForest, X: np.ndarray) -> np.ndarray:
-    """Vectorised anomaly scores for an array of feature vectors."""
+    """Return relative anomaly severity scores for feature vectors."""
     raw = clf.decision_function(X)
-    return np.clip(-raw, 0, 1)
+    return np.clip(
+        -raw / max(abs(clf.offset_), 1e-8),
+        0.0,
+        1.0,
+    )
 
 
 def batch_labels(clf: IsolationForest, X: np.ndarray) -> np.ndarray:

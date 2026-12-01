@@ -9,6 +9,7 @@ import time
 import pytest
 from unittest.mock import patch
 
+from config import CONGESTION_RATIO, NETWORK_CAPACITY_MBPS
 from modules import policy_engine, network_manager
 from modules.policy_engine import _isolated
 
@@ -29,6 +30,7 @@ def _eval(device_id="ICU_01", device_type="ICU Monitoring", priority=8,
 
 
 def _reset_slices():
+    network_manager._usage_by_source.clear()
     for s in network_manager.SLICES.values():
         s["used"] = 0.0
 
@@ -41,6 +43,26 @@ class TestPolicyRules:
 
     def test_normal_no_action(self):
         assert _eval()["action"] == "NO_ACTION"
+
+    def test_classifier_label_drives_anomaly_policy(self):
+        _isolated.clear()
+        flagged = policy_engine.evaluate(
+            device_id="ICU_01", device_type="ICU Monitoring", priority=8,
+            bandwidth=20.0, latency=2.0, predicted_bw=21.0,
+            anomaly_score=0.1, esc_score=0.3, congested=False,
+            total_usage=50.0, anomaly_detected=True,
+        )
+        normal = policy_engine.evaluate(
+            device_id="ICU_02", device_type="ICU Monitoring", priority=8,
+            bandwidth=20.0, latency=2.0, predicted_bw=21.0,
+            anomaly_score=0.9, esc_score=0.3, congested=False,
+            total_usage=50.0, anomaly_detected=False,
+        )
+
+        assert flagged["action"] == "ISOLATE_DEVICE"
+        assert flagged["invoke_llm"] is True
+        assert normal["action"] == "NO_ACTION"
+        assert normal["invoke_llm"] is False
 
     def test_ambulance_emergency_reserves_capacity(self):
         r = _eval(device_type="Emergency Ambulance", priority=6, bandwidth=50.0)
@@ -240,6 +262,49 @@ class TestLLMInvocation:
             mock_llm.assert_called_once()
 
 
+class TestAnomalyScoring:
+
+    def test_live_feature_vector_matches_training_feature_order(self):
+        import numpy as np
+        from modules.mqtt_subscriber import _build_feature_vector
+        from modules.preprocessing import FEATURE_COLS
+
+        history = [
+            {"bandwidth": 10.0, "latency": 2.0, "packet_loss": 0.01},
+            {"bandwidth": 20.0, "latency": 3.0, "packet_loss": 0.002},
+        ]
+        features = _build_feature_vector(history)
+
+        assert len(features) == len(FEATURE_COLS) == 17
+        np.testing.assert_allclose(
+            features[[0, 1, 2, 3, 4, 5, 9, 10, 15, 16]],
+            [20.0, 3.0, 16.0, 0.002, 99.98, 0.3, 15.0, np.sqrt(50), 10.0, 0.0],
+        )
+
+    def test_relative_severity_is_separate_from_classifier_label(self):
+        import numpy as np
+        from modules.anomaly_detector import (
+            batch_labels, batch_scores, get_anomaly_label, get_anomaly_score,
+        )
+
+        class FakeIsolationForest:
+            offset_ = -0.5
+
+            def decision_function(self, X):
+                return np.where(X[:, 0] < 0, -0.1, 0.1)
+
+            def predict(self, X):
+                return np.where(X[:, 0] < 0, -1, 1)
+
+        clf = FakeIsolationForest()
+        X = np.array([[-1.0], [1.0]])
+
+        assert get_anomaly_score(clf, X[0]) == pytest.approx(0.2)
+        assert get_anomaly_label(clf, X[0]) == 1
+        np.testing.assert_allclose(batch_scores(clf, X), [0.2, 0.0])
+        np.testing.assert_array_equal(batch_labels(clf, X), [1, 0])
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # Network Manager Tests
 # ══════════════════════════════════════════════════════════════════════════
@@ -250,32 +315,52 @@ class TestNetworkManager:
         _reset_slices()
 
     def test_usage_update_correct_slice(self):
-        network_manager.update_usage("ICU Monitoring", 40.0)
+        network_manager.update_usage("ICU Monitoring", 40.0, device_id="ICU_01")
         assert network_manager.SLICES["eMBB"]["used"] == 40.0
 
     def test_surgery_maps_to_urllc(self):
-        network_manager.update_usage("Remote Surgery", 90.0)
+        network_manager.update_usage("Remote Surgery", 90.0, device_id="Surgery_01")
         assert network_manager.SLICES["URLLC"]["used"] == 90.0
 
     def test_wearable_maps_to_mmtc(self):
-        network_manager.update_usage("Wearable Devices", 5.0)
+        network_manager.update_usage("Wearable Devices", 5.0, device_id="Wearable_01")
         assert network_manager.SLICES["mMTC"]["used"] == 5.0
 
     def test_total_usage_sum(self):
-        network_manager.update_usage("ICU Monitoring",   30.0)
-        network_manager.update_usage("Remote Surgery",   50.0)
-        network_manager.update_usage("Wearable Devices", 10.0)
+        network_manager.update_usage("ICU Monitoring",   30.0, device_id="ICU_01")
+        network_manager.update_usage("Remote Surgery",   50.0, device_id="Surgery_01")
+        network_manager.update_usage("Wearable Devices", 10.0, device_id="Wearable_01")
         assert network_manager.get_total_usage() == 90.0
 
+    def test_usage_aggregates_devices_sharing_slice(self):
+        network_manager.update_usage("ICU Monitoring", 40.0, device_id="ICU_01")
+        network_manager.update_usage("ICU Monitoring", 35.0, device_id="ICU_02")
+        network_manager.update_usage("Remote Surgery", 20.0, device_id="Surgery_01")
+        assert network_manager.get_slice_state()["eMBB"]["used"] == 75.0
+        assert network_manager.get_total_usage() == 95.0
+
+        network_manager.update_usage("ICU Monitoring", 10.0, device_id="ICU_01")
+        assert network_manager.get_total_usage() == 65.0
+
     def test_not_congested_below_threshold(self):
-        network_manager.update_usage("ICU Monitoring", 10.0)
+        below_threshold = NETWORK_CAPACITY_MBPS * CONGESTION_RATIO / 2
+        network_manager.update_usage(
+            "ICU Monitoring", below_threshold, device_id="ICU_01"
+        )
         assert network_manager.is_congested() is False
 
     def test_congested_above_85_percent(self):
-        # 125 * 0.85 = 106.25
-        network_manager.update_usage("ICU Monitoring",   50.0)
-        network_manager.update_usage("Remote Surgery",   50.0)
-        network_manager.update_usage("Wearable Devices", 20.0)
+        threshold = NETWORK_CAPACITY_MBPS * CONGESTION_RATIO
+        total_usage = threshold + 1
+        network_manager.update_usage(
+            "ICU Monitoring", total_usage * 0.4, device_id="ICU_01"
+        )
+        network_manager.update_usage(
+            "Remote Surgery", total_usage * 0.4, device_id="Surgery_01"
+        )
+        network_manager.update_usage(
+            "Wearable Devices", total_usage * 0.2, device_id="Wearable_01"
+        )
         assert network_manager.is_congested() is True
 
     def test_apply_allocation_low_priority_throttles(self):

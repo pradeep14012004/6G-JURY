@@ -27,10 +27,16 @@ def evaluate(
     congested: bool,
     total_usage: float,
     network_capacity: float = NETWORK_CAPACITY_MBPS,
+    anomaly_detected: bool | None = None,
 ) -> dict:
     import time
     profile     = QOS_PROFILES.get(device_type, QOS_PROFILES["ICU Monitoring"])
     utilization = total_usage / NETWORK_CAPACITY_MBPS
+    is_anomaly  = (
+        anomaly_detected
+        if anomaly_detected is not None
+        else anomaly_score > ANOMALY_THRESH
+    )
 
     action     = "NO_ACTION"
     severity   = "LOW"
@@ -43,7 +49,7 @@ def evaluate(
     }
 
     # ── Auto-recovery: device was isolated, anomaly cleared ───────────────
-    if device_id in _isolated and anomaly_score < ANOMALY_THRESH:
+    if device_id in _isolated and not is_anomaly:
         elapsed = time.time() - _isolated[device_id]
         if elapsed > ISOLATE_RECOVER_SEC:
             del _isolated[device_id]
@@ -89,11 +95,11 @@ def evaluate(
                       "allocated_latency": 40.0, "priority": "Low"}
 
     # ── Rule 5: Anomaly — isolate device, call LLM immediately ────────────
-    elif anomaly_score > ANOMALY_THRESH:
+    elif is_anomaly:
         _isolated[device_id] = time.time()
         action     = "ISOLATE_DEVICE"
         severity   = "CRITICAL"
-        reason     = f"Anomaly score {anomaly_score:.3f} on {device_id} — isolating"
+        reason     = f"Isolation Forest flagged {device_id} (severity={anomaly_score:.3f}) — isolating"
         invoke_llm = True   # always call LLM for anomalies
         # Cap bandwidth to 20% of normal, slow publish, drop priority
         allocation = {
@@ -102,13 +108,16 @@ def evaluate(
             "priority":            "Low",
         }
 
-    # ── Rule 6: Escalate to LLM — high esc score ─────────────────────────
-    if esc_score > LLM_THRESHOLD and priority >= 2:
+    # ── Rule 6: LLM only when high escalation and congestion ──────────────
+    if esc_score > LLM_THRESHOLD and congested and priority >= 2:
         invoke_llm = True
         action     = "LLM_ESCALATION"
         severity   = "CRITICAL"
-        reason     = (f"esc={esc_score:.3f} > {LLM_THRESHOLD} with congestion "
-                      f"({utilization*100:.0f}%) — escalating to LLM")
+        reason     = (
+            f"High escalation score ({esc_score:.3f}) "
+            f"with congestion ({utilization * 100:.0f}%) "
+            "— escalating to LLM"
+        )
 
     return {
         "action":     action,

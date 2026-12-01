@@ -107,7 +107,7 @@ MQTT_CONTROL_FMT   = "hospital/control/{}"
 MQTT_DEVICE_FMT    = "hospital/device/{}"
 
 # ── Network capacity ───────────────────────────────────────────────────────
-NETWORK_CAPACITY_MBPS   = 200.0
+NETWORK_CAPACITY_MBPS   = 500.0
 CONGESTION_RATIO        = 0.85
 
 # ── Policy engine ──────────────────────────────────────────────────────────

@@ -9,11 +9,12 @@ from typing import Optional
 import joblib
 import numpy as np
 import paho.mqtt.client as mqtt
+import pandas as pd
 from sklearn.preprocessing import MinMaxScaler
 
 from modules.sim_state          import sim_state
 from modules.confidence         import normalise_error, escalation_score
-from modules.anomaly_detector   import get_anomaly_score
+from modules.anomaly_detector   import get_anomaly_score, get_anomaly_label
 from modules.predictor          import predict_next
 from modules.llm                import invoke_llm
 from modules.resource_allocator import allocate_resources
@@ -22,8 +23,9 @@ from modules.storage            import (
     init_db, save_telemetry, save_prediction,
     save_anomaly, save_action, save_llm_call,
 )
+from modules.preprocessing      import FEATURE_COLS
 from config import (
-    MQTT_BROKER, MQTT_PORT, MQTT_DEVICE_TOPIC, MQTT_ANOMALY_ALERT,
+    MQTT_BROKER, MQTT_PORT, MQTT_DEVICE_TOPIC,
     SCALER_PATH, SEQ_LEN, DEFAULT_THRESHOLD,
 )
 
@@ -35,32 +37,40 @@ _lstm = None
 _iso  = None
 _tau  = DEFAULT_THRESHOLD
 _traffic_scaler: Optional[MinMaxScaler] = None
+_feature_scaler: Optional[MinMaxScaler] = None
 
 REQUIRED = {"device_id", "device_type", "bandwidth", "latency", "packet_loss", "signal_strength"}
 
 
 def _build_feature_vector(history: list[dict]) -> np.ndarray:
-    bw  = np.array([s["bandwidth"]   for s in history], dtype=float)
-    lat = np.array([s["latency"]     for s in history], dtype=float)
-    pl  = np.array([s["packet_loss"] for s in history], dtype=float)
+    """Construct the same 17 features used during Isolation Forest training."""
+    bw = np.array([s["bandwidth"] for s in history], dtype=float)
+    lat = np.array([s["latency"] for s in history], dtype=float)
+    pl = np.array([s["packet_loss"] for s in history], dtype=float)
 
-    now         = time.localtime()
-    hour        = float(now.tm_hour)
+    now = time.localtime()
+    traffic = bw
+    latency = lat[-1]
+    packet_loss = pl[-1]
+    bandwidth = bw[-1] * 0.8
+    reliability = float(np.clip(100 - packet_loss * 10, 90, 100))
+    jitter = latency * 0.1
+    hour = float(now.tm_hour)
     day_of_week = float(now.tm_wday)
-    is_peak     = float(8 <= now.tm_hour <= 20)
-
-    roll6_mean  = float(bw[-6:].mean())  if len(bw) >= 6  else float(bw.mean())
-    roll6_std   = float(bw[-6:].std())   if len(bw) >= 6  else 0.0
-    roll12_mean = float(bw[-12:].mean()) if len(bw) >= 12 else float(bw.mean())
-    roll12_std  = float(bw[-12:].std())  if len(bw) >= 12 else 0.0
-    roll24_mean = float(bw[-24:].mean()) if len(bw) >= 24 else float(bw.mean())
-    roll24_std  = float(bw[-24:].std())  if len(bw) >= 24 else 0.0
-    diff1       = float(bw[-1] - bw[-2]) if len(bw) >= 2 else 0.0
-    diff2       = float((bw[-1] - bw[-2]) - (bw[-2] - bw[-3])) if len(bw) >= 3 else 0.0
-
+    is_peak = float(8 <= now.tm_hour <= 20)
+    roll6_mean = float(traffic[-6:].mean())
+    roll6_std = float(traffic[-6:].std(ddof=1)) if len(traffic) >= 2 else 0.0
+    roll12_mean = float(traffic[-12:].mean())
+    roll12_std = float(traffic[-12:].std(ddof=1)) if len(traffic) >= 2 else 0.0
+    roll24_mean = float(traffic[-24:].mean())
+    roll24_std = float(traffic[-24:].std(ddof=1)) if len(traffic) >= 2 else 0.0
+    diff1 = float(traffic[-1] - traffic[-2]) if len(traffic) >= 2 else 0.0
+    diff2 = (
+        float((traffic[-1] - traffic[-2]) - (traffic[-2] - traffic[-3]))
+        if len(traffic) >= 3 else 0.0
+    )
     return np.array([
-        bw[-1], lat[-1], bw[-1] * 0.8,
-        pl[-1], float(np.clip(100 - pl[-1] * 10, 90, 100)), lat[-1] * 0.1,
+        traffic[-1], latency, bandwidth, packet_loss, reliability, jitter,
         hour, day_of_week, is_peak,
         roll6_mean, roll6_std, roll12_mean, roll12_std,
         roll24_mean, roll24_std, diff1, diff2,
@@ -76,14 +86,40 @@ def _process(telemetry: dict):
     save_telemetry(telemetry)
 
     # Update network manager usage
-    network_manager.update_usage(dtype, bw)
+    network_manager.update_usage(dtype, bw, device_id=did)
 
     history = sim_state.get_history(did)
+    if _iso is None:
+        raise RuntimeError("Isolation Forest has not been loaded; start the subscriber first")
+    if _feature_scaler is None:
+        raise RuntimeError("Isolation Forest feature scaler not loaded")
+    x_feat = _build_feature_vector(history)
+    x_scaled = _feature_scaler.transform(
+        pd.DataFrame([x_feat], columns=FEATURE_COLS)
+    )[0]
+    a_score = get_anomaly_score(_iso, x_scaled)
+    a_label = get_anomaly_label(_iso, x_scaled)
+    print(
+        f"[ANOMALY TEST] {did} | "
+        f"score={a_score:.4f} | "
+        f"label={'ANOMALY' if a_label else 'NORMAL'}"
+    )
+
     if len(history) < SEQ_LEN:
-        # Not enough history yet — still show device with basic state
-        sim_state.update({**telemetry, "predicted_bw": bw, "anomaly_score": 0.0,
-                          "escalation_score": 0.0, "llm_needed": False,
-                          "llm_response": None, "congested": False, "total_network_usage": 0.0})
+        sim_state.update({
+            **telemetry,
+            "predicted_bw": bw,
+            "anomaly_score": round(a_score, 4),
+            "anomaly_detected": bool(a_label),
+            "escalation_score": 0.0,
+            "llm_needed": False,
+            "llm_response": None,
+            "congested": False,
+            "total_network_usage": 0.0,
+        })
+        if a_label:
+            save_anomaly(did, a_score, 0.0)
+            sim_state.add_event(f"🔴 ANOMALY {did} (score={a_score:.3f})")
         return
 
     # ── LSTM prediction ────────────────────────────────────────────────────
@@ -93,15 +129,11 @@ def _process(telemetry: dict):
     predicted = predict_next(_lstm, bw_window, _traffic_scaler)
     save_prediction(did, predicted, bw)
 
-    # ── Isolation Forest ───────────────────────────────────────────────────
-    x_feat  = _build_feature_vector(history)
-    a_score = get_anomaly_score(_iso, x_feat)
-
     norm_err = normalise_error(bw, predicted)
     qos_risk = float(np.clip(telemetry["packet_loss"] * 10, 0, 1))
     esc      = escalation_score(norm_err, a_score, qos_risk)
 
-    if a_score > MQTT_ANOMALY_ALERT:
+    if a_label:
         save_anomaly(did, a_score, esc)
 
     # ── Policy Engine ──────────────────────────────────────────────────────
@@ -115,6 +147,12 @@ def _process(telemetry: dict):
         predicted_bw=predicted,
         anomaly_score=a_score, esc_score=esc,
         congested=congested, total_usage=total_usage,
+        anomaly_detected=bool(a_label),
+    )
+    print(
+        f"[POLICY TEST] {did} | "
+        f"action={policy['action']} | "
+        f"invoke_llm={policy['invoke_llm']}"
     )
 
     # Explicit emergency escalation for live MQTT telemetry
@@ -168,6 +206,7 @@ def _process(telemetry: dict):
         "predicted_bw":        round(predicted, 3),
         "anomaly_score":       round(a_score, 4),
         "escalation_score":    round(esc, 4),
+        "anomaly_detected":    bool(a_label),
         "llm_needed":          policy["invoke_llm"],
         "llm_response":        llm_response,
         "allocated_bandwidth": allocation["allocated_bandwidth"],
@@ -177,7 +216,7 @@ def _process(telemetry: dict):
         "total_network_usage": round(total_usage, 1),
     })
 
-    if a_score > MQTT_ANOMALY_ALERT:
+    if a_label:
         sim_state.add_event(f"🔴 ANOMALY {did} (score={a_score:.3f})")
     elif esc > _tau and not policy["invoke_llm"]:
         sim_state.add_event(f"⚡ Escalation {did} (esc={esc:.3f})")
@@ -193,9 +232,10 @@ def _on_message(client, userdata, msg):
 
 
 def start(lstm_model, iso_clf, tau: float = DEFAULT_THRESHOLD):
-    global _lstm, _iso, _tau, _traffic_scaler
+    global _lstm, _iso, _tau, _traffic_scaler, _feature_scaler
     _lstm, _iso, _tau = lstm_model, iso_clf, tau
     _traffic_scaler = joblib.load(SCALER_PATH)
+    _feature_scaler = joblib.load(SCALER_PATH)
     init_db()
 
     def _run():
