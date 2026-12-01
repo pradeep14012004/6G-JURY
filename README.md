@@ -1,74 +1,105 @@
-# 6G Adaptive Escalation for Healthcare Network Slicing
+# 6G Adaptive Escalation Framework for Healthcare Network Slicing
 
-An AI-driven research prototype for adaptive healthcare network slicing using traffic prediction, anomaly detection and selective LLM reasoning.
+An AI-driven research prototype for intent-aware healthcare network slicing. The framework combines traffic forecasting, anomaly detection, QoS-aware policy decisions, selective LLM reasoning, and MQTT-based device control.
 
 ## Overview
 
-The system uses lightweight ML models for routine network conditions and escalates only anomalous or low-confidence cases to an LLM. This is intended to reduce unnecessary LLM calls while supporting QoS-aware resource allocation.
+Healthcare workloads have different networking requirements. Remote surgery and emergency ambulance traffic need low latency and high priority, while routine monitoring and wearable telemetry have different resource profiles.
 
-## Pipeline
+This prototype uses local ML and policy logic for routine conditions and invokes a Groq-hosted LLM for selected exceptional conditions. The recommendation is converted into an allocation/control decision and displayed through a Streamlit dashboard.
+
+> **Research-prototype scope:** the project uses synthetic data and simulated devices. It is not a production 5G/6G controller and has not been validated on a live hospital network or telecom testbed.
+
+## End-to-end architecture
 
 ```text
-Healthcare / IoT Telemetry
-          |
-          v
-   Preprocessing
-      /       \
-     v         v
-   LSTM    Isolation Forest
-     |         |
-     +----+----+
-          |
-          v
-    Confidence + QoS
-          |
-          v
- Adaptive Escalation
-      /       \
- Normal       Risk / Low Confidence
-   |                 |
-   v                 v
-Local Decision       LLM Reasoning
-      \               /
-       +------v------+
-       Slice Reconfiguration
-              |
-              v
-     Resource Allocation
-              |
-              v
-        QoS Monitoring
-              |
-              v
-        Streamlit UI
+Healthcare IoT device simulator
+            |
+            v
+       MQTT broker
+            |
+            v
+      MQTT subscriber
+            |
+      +-----+----------------+
+      |                      |
+      v                      v
+ LSTM traffic forecast   Isolation Forest
+      |                      |
+      +----------+-----------+
+                 |
+                 v
+       Confidence / QoS / policy
+                 |
+        +--------+---------+
+        |                  |
+        v                  v
+   Local policy       Selective Groq LLM
+        |                  |
+        +--------+---------+
+                 |
+                 v
+       Resource / network manager
+                 |
+                 v
+       MQTT device control + state
+                 |
+                 v
+        Streamlit / Plotly UI
 ```
 
-## Key Features
+## Main capabilities
 
-- LSTM-based traffic prediction
-- Isolation Forest anomaly detection
-- Prediction-confidence estimation
-- Selective LLM escalation
-- QoS-aware resource allocation
-- MQTT-based healthcare-device simulation
-- Streamlit/Plotly monitoring dashboard
+- **Traffic forecasting:** LSTM-based next-step traffic prediction using a rolling telemetry history.
+- **Anomaly detection:** Isolation Forest classification and anomaly scoring.
+- **Adaptive escalation:** policy and escalation logic decide when an LLM request is warranted; anomaly and emergency conditions can request reasoning.
+- **Structured LLM response:** Groq is called through its OpenAI-compatible API and asked for a JSON slice recommendation.
+- **Fallback behavior:** a deterministic rule-based recommendation is returned when the LLM call or response parsing fails.
+- **QoS-aware allocation:** recommendations include slice, bandwidth, latency, priority, and a reason.
+- **Closed-loop simulation:** MQTT telemetry flows from virtual devices to the subscriber; allocation/control commands are sent back to devices.
+- **Monitoring dashboard:** Streamlit and Plotly views expose traffic, predictions, anomaly flags, escalation, allocation, and network utilization.
 
-## Dataset
+## Healthcare device/workload profiles
 
-The prototype uses a synthetic healthcare network dataset containing approximately **10,000 records and 35 features**. Features include application type, intent, priority, slice type, latency, throughput, packet loss, jitter, bandwidth utilization, connected devices and traffic measurements.
+The simulator and policy layer include these workload categories:
 
-The dataset is synthetic and should not be presented as real hospital or telecom traffic.
+| Workload | Intended network characteristic |
+|---|---|
+| Remote Surgery | Very low latency and critical priority |
+| ICU Monitoring | High-priority continuous monitoring |
+| Emergency Ambulance | Critical, low-latency emergency communication |
+| Wearable Devices | Lower-priority distributed telemetry |
 
-## Reported Evaluation
+The configured network capacity is **500 Mbps** and the congestion ratio is **0.85** (425 Mbps threshold). These are simulation configuration values, not measured 6G network limits.
 
-The research evaluation reported:
+## LLM response format
 
-- **92.7–96.8% traffic prediction accuracy**
-- **5–10% selective LLM invocation**
+The Groq integration requests a JSON object with this shape:
 
-These figures are experimental results from the prototype and should not be interpreted as production 6G performance.
+```json
+{
+  "slice": "URLLC",
+  "bandwidth": 200,
+  "latency": 8,
+  "priority": "Critical",
+  "reason": "Short justification for the recommendation."
+}
+```
 
-## Technology Stack
+The response shown above is an illustrative schema example, not a fixed output. Actual recommendations depend on the telemetry context and model response.
+
+The application includes a status-returning integration function that distinguishes a successful Groq response from a rule-based fallback. A valid API-key format alone does not prove API access; the external request must succeed.
+
+## Dataset and evaluation
+
+The research prototype uses a synthetic healthcare-network dataset. Earlier project evaluation reported:
+
+- **92.7–96.8% traffic prediction accuracy** across evaluated load scenarios.
+- **Approximately 5–10% LLM invocation** in the reported selective-escalation experiments.
+
+These are previously reported experimental results, not guaranteed live-demo measurements. Reproduce the experiment and document its split, metric definition, and run configuration before using the numbers as formal benchmark claims. Synthetic data must not be described as real hospital or carrier traffic.
+
+## Technology stack
 
 - Python
 - TensorFlow / Keras
@@ -76,66 +107,159 @@ These figures are experimental results from the prototype and should not be inte
 - NumPy / Pandas
 - Streamlit / Plotly
 - MQTT / Paho MQTT / Mosquitto
-- Groq API
-- Jupyter / Google Colab
+- Groq API (OpenAI-compatible client)
+- pytest
 
-## Project Structure
+## Repository structure
 
 ```text
-6G-ADAPTIVE-ESCALATION/
+6G-JURY/
 ├── app.py
 ├── config.py
 ├── requirements.txt
-├── .env.example
 ├── modules/
-├── notebooks/
+│   ├── anomaly_detector.py
+│   ├── confidence.py
+│   ├── escalation.py
+│   ├── llm.py
+│   ├── mqtt_subscriber.py
+│   ├── network_manager.py
+│   ├── policy_engine.py
+│   ├── predictor.py
+│   ├── preprocessing.py
+│   ├── resource_allocator.py
+│   ├── sim_state.py
+│   └── storage.py
 ├── simulator/
-└── tests/
+├── tests/
+├── models/
+└── data/
 ```
+
+Some model/data artifacts may be generated locally or supplied separately; check the repository contents and project setup before running the application.
 
 ## Setup
 
+### 1. Clone and create a virtual environment
+
 ```bash
-git clone https://github.com/pradeep14012004/6G-ADAPTIVE-ESCALATION.git
-cd 6G-ADAPTIVE-ESCALATION
+git clone https://github.com/pradeep14012004/6G-JURY.git
+cd 6G-JURY
 
-python -m venv .venv
-# Linux/macOS
+python3 -m venv .venv
 source .venv/bin/activate
-# Windows
-.venv\\Scripts\\activate
-
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-Configure the required LLM credentials in a local `.env` file. **Never commit API keys.**
+On Windows, activate the environment with:
 
-Run the dashboard:
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+### 2. Configure Groq
+
+Create a local `.env` file in the repository root:
+
+```env
+GROQ_API_KEY=your_groq_api_key
+GROQ_MODEL=openai/gpt-oss-20b
+```
+
+Keep `.env` private. Never commit API keys, tokens, or other credentials. The application can use its rule-based fallback when Groq is unavailable.
+
+### 3. Start Mosquitto
+
+In Terminal 1:
+
+```bash
+mosquitto -v
+```
+
+If a broker is already listening on the configured host/port, use that instance rather than starting another one.
+
+### 4. Start the healthcare device simulator
+
+In Terminal 2:
+
+```bash
+python -m simulator.publisher
+```
+
+### 5. Start the dashboard
+
+In Terminal 3:
 
 ```bash
 streamlit run app.py
 ```
 
-Run tests:
+Open the local URL printed by Streamlit (normally `http://localhost:8501`). The Control Centre starts the MQTT subscriber when the required models are available.
+
+### Optional: inspect MQTT telemetry
+
+In another terminal:
 
 ```bash
-pytest
+mosquitto_sub -h localhost -p 1883 -t 'hospital/device/#' -v
 ```
+
+## Run tests
+
+```bash
+python -m pytest -v
+```
+
+Use the test result from the current checkout when reporting test status; test counts can change as the project evolves.
+
+## Demonstration checklist
+
+1. Confirm the MQTT broker is listening.
+2. Start the simulator and inspect messages on `hospital/device/#`.
+3. Start Streamlit and open the Control Centre.
+4. Show traffic forecast and measured traffic.
+5. Show Isolation Forest classifications and policy actions.
+6. Trigger an emergency/anomaly scenario and inspect whether `invoke_llm` becomes true.
+7. Confirm a successful Groq response separately from fallback status.
+8. Show the resulting allocation/control command and the device's subsequent telemetry.
+
+For a credible live demonstration, distinguish **LLM requested**, **Groq response received**, and **network command applied**. They are separate events. A recommendation in the UI does not by itself establish that the device received the command or that QoS improved.
+
+## Metrics to report
+
+Capture fresh values from the actual run rather than copying old screenshots. Useful measurements include:
+
+| Area | Metric |
+|---|---|
+| Forecasting | Actual vs predicted traffic; clearly defined prediction error/accuracy |
+| Anomaly detection | Flagged devices, false positives, and detection latency |
+| Escalation | LLM invocation count / total decisions |
+| LLM | Success/fallback count and request latency |
+| Allocation | Requested vs applied bandwidth and latency |
+| Network | Aggregate utilization, congestion events, slice utilization |
+| Closed loop | Command delivery and observed post-control telemetry |
+
+Do not describe an anomaly score as a probability unless it has been calibrated as one. Do not describe requested bandwidth as delivered throughput without measuring it.
 
 ## Limitations
 
-This is a software research prototype. It does not provide validation on real 6G infrastructure, live hospital traffic, physical network hardware or a telecom testbed.
+- The current evaluation is based on synthetic data and simulated healthcare devices.
+- Model results depend on the generated dataset, preprocessing, feature compatibility, and evaluation protocol.
+- MQTT command publication and simulated device behavior do not demonstrate real network slicing enforcement.
+- Groq availability depends on valid credentials, model access, quotas, connectivity, and response parsing.
+- The system has not been established as safe or suitable for clinical or emergency-care deployment.
 
-## Future Work
+## Future work
 
-- 5G/6G testbed integration
-- Realistic network traces
-- SDN/NFV orchestration
-- Edge deployment
-- Reinforcement-learning-based slice optimization
-- Real IoMT integration
-- Multi-domain network slicing
+- Validate against public and operationally representative network traces.
+- Test on a 5G/6G or SDN/NFV research testbed.
+- Measure end-to-end control-loop latency and command delivery reliability.
+- Add calibrated anomaly scores and fuller precision/recall/F1 evaluation.
+- Evaluate resource allocation under concurrent slice contention.
+- Add robust model/data versioning, observability, and reproducible experiment scripts.
+- Explore edge deployment and multi-domain orchestration.
 
-## Research Areas
+## Research areas
 
-**AI/ML · 6G Networks · Network Slicing · Healthcare IoT · LLM-based Networking · Intelligent Network Management**
+**6G Networks · Network Slicing · Healthcare IoT · Time-Series Forecasting · Anomaly Detection · QoS-Aware Resource Allocation · LLM-Assisted Networking**
