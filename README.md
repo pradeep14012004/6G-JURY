@@ -52,7 +52,7 @@ Healthcare IoT device simulator
 
 - **Traffic forecasting:** LSTM-based next-step traffic prediction using a rolling telemetry history.
 - **Anomaly detection:** Isolation Forest classification and anomaly scoring.
-- **Adaptive escalation:** policy and escalation logic decide when an LLM request is warranted; anomaly and emergency conditions can request reasoning.
+- **Adaptive escalation:** routine traffic, ordinary congestion, minor anomalies, and emergency safety actions are handled by deterministic local policies. Groq reasoning is requested only when the escalation score is high under congestion and elevated priority; calls are rate-limited per device.
 - **Structured LLM response:** Groq is called through its OpenAI-compatible API and asked for a JSON slice recommendation.
 - **Fallback behavior:** a deterministic rule-based recommendation is returned when the LLM call or response parsing fails.
 - **QoS-aware allocation:** recommendations include slice, bandwidth, latency, priority, and a reason.
@@ -220,7 +220,7 @@ Use the test result from the current checkout when reporting test status; test c
 3. Start Streamlit and open the Control Centre.
 4. Show traffic forecast and measured traffic.
 5. Show Isolation Forest classifications and policy actions.
-6. Trigger an emergency/anomaly scenario and inspect whether `invoke_llm` becomes true.
+6. Trigger normal traffic, ordinary congestion, a minor anomaly, and a high-escalation congested scenario. Confirm that only the eligible high-escalation case requests LLM reasoning; emergency safety actions remain local.
 7. Confirm a successful Groq response separately from fallback status.
 8. Show the resulting allocation/control command and the device's subsequent telemetry.
 
