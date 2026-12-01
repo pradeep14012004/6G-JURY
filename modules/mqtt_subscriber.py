@@ -148,20 +148,13 @@ def _process(telemetry: dict):
         anomaly_score=a_score, esc_score=esc,
         congested=congested, total_usage=total_usage,
         anomaly_detected=bool(a_label),
+        emergency=telemetry.get("status") == "EMERGENCY",
     )
     print(
         f"[POLICY TEST] {did} | "
         f"action={policy['action']} | "
         f"invoke_llm={policy['invoke_llm']}"
     )
-
-    # Explicit emergency escalation for live MQTT telemetry
-    emergency = telemetry.get("status") == "EMERGENCY"
-    if emergency:
-        policy["invoke_llm"] = True
-        policy["action"] = "LLM_ESCALATION"
-        policy["severity"] = "CRITICAL"
-        policy["reason"] = "Live ambulance emergency — Groq reasoning required"
 
     # ── LLM — only for exceptional cases ──────────────────────────────────
     llm_response = None
