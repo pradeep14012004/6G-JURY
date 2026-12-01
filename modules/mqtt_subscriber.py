@@ -180,6 +180,7 @@ def _process(telemetry: dict):
         }
         try:
             llm_response, llm_success, llm_error = invoke_llm_with_status(context)
+
             if llm_success:
                 print(f"[GROQ SUCCESS] {did} | {llm_response}")
             else:
