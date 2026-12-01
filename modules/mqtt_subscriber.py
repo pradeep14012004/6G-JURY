@@ -16,7 +16,7 @@ from modules.sim_state          import sim_state
 from modules.confidence         import normalise_error, escalation_score
 from modules.anomaly_detector   import get_anomaly_score, get_anomaly_label
 from modules.predictor          import predict_next
-from modules.llm                import invoke_llm
+from modules.llm                import invoke_llm_with_status
 from modules.resource_allocator import allocate_resources
 from modules import policy_engine, network_manager
 from modules.storage            import (
@@ -179,7 +179,11 @@ def _process(telemetry: dict):
             "emergency": telemetry["status"] == "EMERGENCY",
         }
         try:
-            llm_response = invoke_llm(context)
+            llm_response, llm_success, llm_error = invoke_llm_with_status(context)
+            if llm_success:
+                print(f"[GROQ SUCCESS] {did} | {llm_response}")
+            else:
+                print(f"[GROQ FALLBACK] {did} | {llm_error}")
             allocation   = {
                 "allocated_bandwidth": llm_response.get("bandwidth", allocation["allocated_bandwidth"]),
                 "allocated_latency":   llm_response.get("latency",   allocation["allocated_latency"]),
