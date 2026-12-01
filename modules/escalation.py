@@ -38,8 +38,8 @@ def run_escalation(
     # ── Step 3: Multi-factor escalation score ──────────────────────────────
     esc_score = escalation_score(norm_err, anomaly_score, qos_risk)
 
-    # Emergency override always triggers LLM
-    invoke = should_invoke_llm(esc_score, threshold) or emergency
+    # Emergency handling must remain deterministic; do not wait for an LLM.
+    invoke = should_invoke_llm(esc_score, threshold) and not emergency
 
     # ── Step 4: QoS score ──────────────────────────────────────────────────
     qos_score = compute_qos(bandwidth_mbps, reliability, latency_ms, device_type)
