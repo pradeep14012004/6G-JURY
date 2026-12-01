@@ -76,7 +76,7 @@ def evaluate(
     if emergency or (device_type == "Emergency Ambulance" and bandwidth > 20):
         action = "RESERVE_CAPACITY"
         severity = "CRITICAL"
-        reason = "Ambulance emergency — reserving URLLC capacity using local safety policy"
+        reason = "Emergency telemetry — reserving critical capacity using local safety policy"
         allocation = {
             "allocated_bandwidth": 100.0,
             "allocated_latency": 2.0,
@@ -139,7 +139,7 @@ def evaluate(
         not emergency
         and esc_score > LLM_THRESHOLD
         and congested
-        and priority >= 2
+        and priority >= 6
     )
     now = time.monotonic()
     last_call = _last_llm_invocation.get(device_id, float("-inf"))
