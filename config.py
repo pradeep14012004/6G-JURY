@@ -114,6 +114,7 @@ CONGESTION_RATIO        = 0.85
 LLM_ESC_THRESHOLD       = 0.85
 ANOMALY_SCORE_THRESHOLD = 0.5
 ISOLATE_RECOVER_SEC     = 20
+LLM_COOLDOWN_SEC        = 60  # minimum interval between LLM calls per device
 
 # ── Device state machine ───────────────────────────────────────────────────
 DEVICE_RECOVER_SEC      = 15
